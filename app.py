@@ -532,8 +532,11 @@ def routine_tab(member):
         st.markdown("#### Your feedback")
         c1, c2 = st.columns(2)
         c1.metric("Usefulness", f"{fb['score']}/10")
-        c2.metric("Time saved", f"{max(0, fb['minutes'] - 1)} min",
-                  help="Your usual search time minus the 1-minute quiz.")
+        if fb.get("minutes") is None:
+            c2.metric("Collected", "by phone")
+        else:
+            c2.metric("Time saved", f"{max(0, fb['minutes'] - 1)} min",
+                      help="Your usual search time minus the 1-minute quiz.")
         if fb.get("avoided") is not None:
             st.caption("Avoided buying a wrong product: " + ("yes" if fb["avoided"] else "not yet"))
         if st.button("Update my feedback"):
@@ -899,7 +902,8 @@ def dashboard():
     if len(fb):
         c4, c5, c6 = st.columns(3)
         c4.metric("Average usefulness", f"{fb['score'].mean():.1f}/10")
-        c5.metric("Time saved (total)", f"{int((fb['minutes'] - 1).clip(lower=0).sum())} min")
+        mins = fb["minutes"].dropna() if "minutes" in fb else pd.Series(dtype=float)
+        c5.metric("Time saved (total)", f"{int((mins - 1).clip(lower=0).sum())} min" if len(mins) else "–")
         c6.metric("Avoided a wrong buy", int(fb["avoided"].sum()) if "avoided" in fb else 0)
 
     c7, c8, c9 = st.columns(3)
@@ -1006,4 +1010,3 @@ def main():
         profile_tab(member)
 
 main()
-st.markdown('<p style="text-align:center;color:#6e5a6c;font-size:.8rem;margin-top:2.5rem">Created by Sarah</p>', unsafe_allow_html=True)
