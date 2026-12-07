@@ -964,6 +964,51 @@ def manage_accounts(df):
             STORE.update(username, fields)
             st.success("Saved. The routine was rebuilt from the new answers.")
 
+    with st.expander("✏️ Edit everything (advanced)"):
+        st.caption("Change any field. Quiz, details, routine and feedback are JSON: keep the { } and quotes. "
+                   "Leave a box empty to clear it. The sign-up date is a record and can't be changed.")
+        with st.form(f"raw_{username}"):
+            new_user = st.text_input("Username", username)
+            new_first = st.text_input("First name ", m.get("first_name") or "")
+            new_pw = st.text_input("New password (leave empty to keep the current one)", type="password")
+            boxes = {}
+            for f in ["quiz", "details", "routine", "feedback"]:
+                val = m.get(f)
+                boxes[f] = st.text_area(f.capitalize(), json.dumps(val, indent=2, ensure_ascii=False) if val is not None else "",
+                                        height=220 if f == "routine" else 140)
+            if st.form_submit_button("Save everything", type="primary", use_container_width=True):
+                fields, bad = {}, []
+                for f, txt in boxes.items():
+                    if not txt.strip():
+                        fields[f] = None
+                        continue
+                    try:
+                        fields[f] = json.loads(txt)
+                    except json.JSONDecodeError as e:
+                        bad.append(f"{f}: {e.msg} (line {e.lineno})")
+                new_user = re.sub(r"[^a-z0-9._-]", "", new_user.strip().lower())
+                if bad:
+                    st.error("Not saved. Fix the JSON: " + "; ".join(bad))
+                elif not new_user:
+                    st.error("Username can't be empty.")
+                elif new_user != username and STORE.get(new_user):
+                    st.error("That username is already taken.")
+                else:
+                    fields["first_name"] = new_first.strip() or m.get("first_name")
+                    fields["updated_at"] = now_iso()
+                    if new_pw:
+                        fields["pw_hash"] = hash_password(new_pw)
+                    if new_user != username:
+                        fields["username"] = new_user
+                    try:
+                        STORE.update(username, fields)
+                    except Exception as e:
+                        st.error(f"The database refused this change: {e}")
+                        st.stop()
+                    st.success("Saved everything." + (f" New username: {new_user}" if new_user != username else ""))
+                    if new_user != username:
+                        st.rerun()
+
     with st.expander("See everything stored for this account"):
         st.json({k: v for k, v in m.items() if k != "pw_hash"})
 
