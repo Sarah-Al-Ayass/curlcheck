@@ -1040,6 +1040,20 @@ def manage_accounts(df):
     with st.expander("See everything stored for this account"):
         st.json({k: v for k, v in m.items() if k != "pw_hash"})
 
+    if not is_demo(m):
+        if st.button("🧪 Copy as demo (same answers and routine, date can be changed)", key=f"copy_{username}"):
+            n = 1
+            while STORE.get(f"demo{n}"):
+                n += 1
+            pw = temp_password().replace("curl", "demo")
+            STORE.create({"username": f"demo{n}", "first_name": m.get("first_name") or "Demo",
+                          "pw_hash": hash_password(pw), "created_at": m.get("created_at") or now_iso(),
+                          "updated_at": now_iso(), "quiz": m.get("quiz"),
+                          "details": {**(m.get("details") or {}), "demo": True, "copy_of": username},
+                          "routine": m.get("routine"), "feedback": m.get("feedback")})
+            st.success(f"Demo copy of {m.get('first_name')} created: **demo{n}**, password **{pw}**. "
+                       "Pick it in the list above to change its date, or log in with it to show the app.")
+
     c1, c2 = st.columns(2)
     with c1:
         if st.button("Reset password", key=f"reset_{username}"):
