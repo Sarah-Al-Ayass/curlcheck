@@ -74,6 +74,11 @@ class SupabaseStore:
                            params={"username": f"eq.{username}"}, data=json.dumps(fields), timeout=15)
         r.raise_for_status()
 
+    def delete(self, username):
+        """Delete one member."""
+        r = requests.delete(self.base, headers=self.headers, params={"username": f"eq.{username}"}, timeout=15)
+        r.raise_for_status()
+
     def add_entry(self, kind, username, data):
         """Add a review, post, reply or tracker log to the `entries` table."""
         r = requests.post(self.entries, headers={**self.headers, "Prefer": "return=minimal"},
@@ -142,6 +147,11 @@ class SQLiteStore:
         sets = ",".join(f"{k}=?" for k in fields)
         with self._conn() as c:
             c.execute(f"UPDATE members SET {sets} WHERE username=?", (*fields.values(), username))
+
+    def delete(self, username):
+        """Delete one member."""
+        with self._conn() as c:
+            c.execute("DELETE FROM members WHERE username=?", (username,))
 
     def add_entry(self, kind, username, data):
         """Add a review, post, reply or tracker log."""
@@ -882,6 +892,95 @@ def add_members():
                 st.error("Skipped: " + pr)
 
 
+def quiz_charts(df):
+    """One bar chart per quiz question, from every account that took the quiz."""
+    quizzes = [q for q in df["quiz"] if isinstance(q, dict)]
+    if not quizzes:
+        return
+    st.markdown(f"### Quiz answers ({len(quizzes)} people)")
+    questions = [("Hair type", "type", HAIR_TYPES), ("The water test (porosity)", "poro", POROSITY),
+                 ("Biggest problem", "problem", PROBLEMS), ("How often they wash", "wash", WASH),
+                 ("Budget per product", "budget", BUDGET)]
+    cols = st.columns(2)
+    for i, (title, key, options) in enumerate(questions):
+        counts = pd.Series([options.get(q.get(key), "–") for q in quizzes]).value_counts()
+        counts = counts.reindex([v for v in options.values() if v in counts.index]).rename("People")
+        with cols[i % 2]:
+            st.markdown(f"**{title}**")
+            st.bar_chart(counts, color="#4a1f47", horizontal=True)
+    details = [d for d in df["details"] if isinstance(d, dict)] if "details" in df else []
+    if details:
+        counts = pd.Series([WATER.get(d.get("water"), "–") for d in details]).value_counts().rename("People")
+        with cols[len(questions) % 2]:
+            st.markdown(f"**Water at home ({len(details)} people)**")
+            st.bar_chart(counts, color="#d98e1f", horizontal=True)
+
+
+def manage_accounts(df):
+    """Team tool: see and change every detail of any account."""
+    st.markdown("### Manage accounts")
+    names = {r["username"]: f"{r['first_name']} ({r['username']})" for _, r in df.sort_values("first_name").iterrows()}
+    username = st.selectbox("Choose an account", list(names), format_func=names.get)
+    m = STORE.get(username)
+    if not m:
+        st.warning("This account no longer exists.")
+        return
+    q = m.get("quiz") or {}
+    fb = m.get("feedback") or {}
+    st.caption(f"Joined {str(m.get('created_at'))[:16].replace('T', ' ')} · last change "
+               f"{str(m.get('updated_at'))[:16].replace('T', ' ')} · "
+               f"{'still has the temporary password' if is_temp(m) else 'has logged in'}")
+
+    def pick(label, options, current, key):
+        keys = list(options)
+        return st.selectbox(label, keys, index=keys.index(current) if current in keys else 0,
+                            format_func=options.get, key=f"{key}_{username}")
+
+    with st.form(f"edit_{username}"):
+        first = st.text_input("First name", m.get("first_name") or "")
+        st.markdown("**Quiz answers**")
+        a, b = st.columns(2)
+        with a:
+            t = pick("Hair type", HAIR_TYPES, q.get("type"), "t")
+            p = pick("Water test (porosity)", POROSITY, q.get("poro"), "p")
+            prob = pick("Biggest problem", PROBLEMS, q.get("problem"), "pr")
+        with b:
+            w = pick("Wash", WASH, q.get("wash"), "w")
+            bud = pick("Budget", BUDGET, q.get("budget"), "b")
+        st.markdown("**Feedback**")
+        f1, f2, f3 = st.columns(3)
+        has_fb = f1.checkbox("Has feedback", value=bool(fb))
+        score = f2.number_input("Usefulness (1–10)", 1, 10, int(fb.get("score") or 8))
+        avoided = f3.checkbox("Avoided a wrong product", value=bool(fb.get("avoided")))
+        if st.form_submit_button("Save changes", type="primary", use_container_width=True):
+            quiz = {**q, "type": t, "poro": p, "problem": prob, "wash": w, "budget": bud}
+            quiz.setdefault("at", now_iso())
+            fields = {"first_name": first.strip()[:40] or m.get("first_name"), "quiz": quiz,
+                      "routine": build_routine(quiz, m.get("details")), "updated_at": now_iso()}
+            if has_fb:
+                fields["feedback"] = {**fb, "score": int(score), "avoided": bool(avoided)}
+            else:
+                fields["feedback"] = None
+            STORE.update(username, fields)
+            st.success("Saved. The routine was rebuilt from the new answers.")
+
+    with st.expander("See everything stored for this account"):
+        st.json({k: v for k, v in m.items() if k != "pw_hash"})
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Reset password", key=f"reset_{username}"):
+            pw = temp_password()
+            STORE.update(username, {"pw_hash": "temp:" + hash_password(pw), "updated_at": now_iso()})
+            st.success(f"New temporary password for {m.get('first_name')}: **{pw}** (copy it now)")
+    with c2:
+        sure = st.checkbox("Yes, delete this account forever", key=f"sure_{username}")
+        if st.button("Delete account", key=f"del_{username}", disabled=not sure):
+            STORE.delete(username)
+            st.success("Account deleted.")
+            st.rerun()
+
+
 def dashboard():
     """Numbers for the project report: members, routines and feedback."""
     st.subheader("Team dashboard")
@@ -933,6 +1032,9 @@ def dashboard():
     })
     st.dataframe(table, hide_index=True, use_container_width=True)
 
+    quiz_charts(df)
+    manage_accounts(df)
+
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
@@ -940,6 +1042,12 @@ def dashboard():
 
 def main():
     """Route between the login screen, the member app and the team dashboard."""
+    try:
+        STORE.get("__ping__")
+    except requests.RequestException:
+        brand()
+        st.error("Curl Check can't reach its database right now. Please try again in a few minutes.")
+        st.stop()
     if "team" in st.query_params:
         admin_pw = _secret("ADMIN_PASSWORD")
         st.markdown("**Team dashboard**")
@@ -1010,3 +1118,4 @@ def main():
         profile_tab(member)
 
 main()
+
