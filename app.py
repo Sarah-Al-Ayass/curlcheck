@@ -223,6 +223,12 @@ def check_password(password, stored):
     return hmac.compare_digest(test, digest)
 
 
+def is_demo(member):
+    """True for demo accounts used in presentations. They are never counted in the numbers."""
+    d = member.get("details") if hasattr(member, "get") else None
+    return isinstance(d, dict) and d.get("demo") is True
+
+
 def is_temp(member):
     """True if the member still has the temporary password the team gave them."""
     return str(member.get("pw_hash", "")).startswith("temp:")
@@ -930,7 +936,8 @@ def quiz_charts(df):
 def manage_accounts(df):
     """Team tool: see and change every detail of any account."""
     st.markdown("### Manage accounts")
-    names = {r["username"]: f"{r['first_name']} ({r['username']})" for _, r in df.sort_values("first_name").iterrows()}
+    names = {r["username"]: f"{'🧪 DEMO · ' if is_demo(r) else ''}{r['first_name']} ({r['username']})"
+             for _, r in df.sort_values("first_name").iterrows()}
     username = st.selectbox("Choose an account", list(names), format_func=names.get)
     m = STORE.get(username)
     if not m:
@@ -982,6 +989,12 @@ def manage_accounts(df):
             new_user = st.text_input("Username", username)
             new_first = st.text_input("First name ", m.get("first_name") or "")
             new_pw = st.text_input("New password (leave empty to keep the current one)", type="password")
+            was_demo = is_demo(m)
+            demo = st.checkbox("🧪 Demo account (for presentations, never counted in the numbers)", value=was_demo,
+                               disabled=was_demo, help="Once an account is a demo, it stays a demo.")
+            joined = pd.to_datetime(m.get("created_at"))
+            new_date = st.date_input("Sign-up date (demo accounts only)", value=joined.date(), disabled=not was_demo,
+                                     help="Tick 'Demo account' and save first. Then you can change the date.")
             boxes = {}
             for f in ["quiz", "details", "routine", "feedback"]:
                 val = m.get(f)
@@ -1007,6 +1020,10 @@ def manage_accounts(df):
                 else:
                     fields["first_name"] = new_first.strip() or m.get("first_name")
                     fields["updated_at"] = now_iso()
+                    if demo or was_demo:
+                        fields["details"] = {**(fields.get("details") or {}), "demo": True}
+                    if was_demo and new_date != joined.date():
+                        fields["created_at"] = dt.datetime.combine(new_date, joined.time(), dt.timezone.utc).isoformat()
                     if new_pw:
                         fields["pw_hash"] = hash_password(new_pw)
                     if new_user != username:
@@ -1052,6 +1069,9 @@ def merge_accounts(df):
             if not a or not b:
                 st.error("One of the accounts no longer exists.")
                 return
+            if is_demo(a) != is_demo(b):
+                st.error("A demo account can't be merged with a real one.")
+                return
             fields = {f: (a.get(f) if a.get(f) is not None else b.get(f)) for f in ["quiz", "details", "routine", "feedback"]}
             fields["created_at"] = min(str(a["created_at"]), str(b["created_at"]))
             fields["updated_at"] = now_iso()
@@ -1062,6 +1082,25 @@ def merge_accounts(df):
             st.rerun()
 
 
+def demo_tool():
+    """Team tool: create a demo account for presentations."""
+    with st.expander("🧪 Create a demo account (for presentations)"):
+        st.caption("Demo accounts are marked DEMO, are never counted in the numbers, and their sign-up date can be changed.")
+        days = st.number_input("Signed up how many days ago?", 0, 365, 14)
+        if st.button("Create demo account"):
+            n = 1
+            while STORE.get(f"demo{n}"):
+                n += 1
+            pw = temp_password().replace("curl", "demo")
+            quiz = {"type": "curly", "poro": "high", "problem": "dry", "wash": "weekly", "budget": "mid", "at": now_iso()}
+            when = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(days))).isoformat(timespec="seconds")
+            STORE.create({"username": f"demo{n}", "first_name": "Demo", "pw_hash": hash_password(pw),
+                          "created_at": when, "updated_at": now_iso(), "quiz": quiz,
+                          "details": {"demo": True}, "routine": build_routine(quiz)})
+            st.success(f"Created **demo{n}**, password **{pw}**. Log in with it to show the app. "
+                       "Wash days can be logged on past dates in the Tracker tab.")
+
+
 def dashboard():
     """Numbers for the project report: members, routines and feedback."""
     st.subheader("Team dashboard")
@@ -1070,8 +1109,16 @@ def dashboard():
     if not rows:
         st.info("No members yet.")
         return
-    df = pd.DataFrame(rows)
-    df["joined"] = pd.to_datetime(df["created_at"]).dt.date
+    all_df = pd.DataFrame(rows)
+    demo_mask = all_df.apply(is_demo, axis=1)
+    df = all_df[~demo_mask].copy()
+    if demo_mask.any():
+        st.caption(f"🧪 {int(demo_mask.sum())} demo account(s) are hidden from all numbers and charts.")
+    if df.empty:
+        demo_tool()
+        manage_accounts(all_df)
+        return
+    df["joined"] = pd.to_datetime(df["created_at"], format="ISO8601", utc=True).dt.date
     has_routine = df["routine"].notna()
     fb = df["feedback"].dropna().apply(pd.Series) if df["feedback"].notna().any() else pd.DataFrame()
 
@@ -1114,8 +1161,9 @@ def dashboard():
     st.dataframe(table, hide_index=True, use_container_width=True)
 
     quiz_charts(df)
-    manage_accounts(df)
-    merge_accounts(df)
+    demo_tool()
+    manage_accounts(all_df)
+    merge_accounts(all_df)
 
 # --------------------------------------------------------------------------
 # Main
