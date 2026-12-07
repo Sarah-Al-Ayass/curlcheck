@@ -74,6 +74,12 @@ class SupabaseStore:
                            params={"username": f"eq.{username}"}, data=json.dumps(fields), timeout=15)
         r.raise_for_status()
 
+    def move_entries(self, old, new):
+        """Give all reviews, posts and logs of one member to another."""
+        r = requests.patch(self.entries, headers={**self.headers, "Prefer": "return=minimal"},
+                           params={"username": f"eq.{old}"}, data=json.dumps({"username": new}), timeout=15)
+        r.raise_for_status()
+
     def delete(self, username):
         """Delete one member."""
         r = requests.delete(self.base, headers=self.headers, params={"username": f"eq.{username}"}, timeout=15)
@@ -147,6 +153,11 @@ class SQLiteStore:
         sets = ",".join(f"{k}=?" for k in fields)
         with self._conn() as c:
             c.execute(f"UPDATE members SET {sets} WHERE username=?", (*fields.values(), username))
+
+    def move_entries(self, old, new):
+        """Give all reviews, posts and logs of one member to another."""
+        with self._conn() as c:
+            c.execute("UPDATE entries SET username=? WHERE username=?", (new, old))
 
     def delete(self, username):
         """Delete one member."""
@@ -1026,6 +1037,31 @@ def manage_accounts(df):
             st.rerun()
 
 
+def merge_accounts(df):
+    """Team tool: merge two accounts of the same person into one."""
+    with st.expander("🔗 Merge two accounts (same person signed up twice)"):
+        names = {r["username"]: f"{r['first_name']} ({r['username']})" for _, r in df.sort_values("first_name").iterrows()}
+        keep = st.selectbox("Keep this account (they log in with this one)", list(names), format_func=names.get, key="m_keep")
+        drop = st.selectbox("Merge this account into it (it will disappear)", [u for u in names if u != keep],
+                            format_func=names.get, key="m_drop")
+        st.caption("The kept account keeps its password. Empty answers are filled from the other account, "
+                   "reviews, posts and wash-day logs move over, and the earliest real sign-up date is kept.")
+        sure = st.checkbox("Yes, merge them", key="m_sure")
+        if st.button("Merge accounts", disabled=not (sure and drop)):
+            a, b = STORE.get(keep), STORE.get(drop)
+            if not a or not b:
+                st.error("One of the accounts no longer exists.")
+                return
+            fields = {f: (a.get(f) if a.get(f) is not None else b.get(f)) for f in ["quiz", "details", "routine", "feedback"]}
+            fields["created_at"] = min(str(a["created_at"]), str(b["created_at"]))
+            fields["updated_at"] = now_iso()
+            STORE.update(keep, fields)
+            STORE.move_entries(drop, keep)
+            STORE.delete(drop)
+            st.success(f"Merged {drop} into {keep}.")
+            st.rerun()
+
+
 def dashboard():
     """Numbers for the project report: members, routines and feedback."""
     st.subheader("Team dashboard")
@@ -1079,6 +1115,7 @@ def dashboard():
 
     quiz_charts(df)
     manage_accounts(df)
+    merge_accounts(df)
 
 # --------------------------------------------------------------------------
 # Main
